@@ -1,0 +1,56 @@
+supported_targets:
+  - intel-x86-64-v3
+
+extensions:
+  avocado-ext-nvidia-tensorrt-rtx:
+    version: 1.5.0
+    release: r0
+    summary: NVIDIA TensorRT-RTX inference runtime for x86-64 dGPU
+    description: >
+      TensorRT-RTX 1.5.0.114 (CUDA 13 build) inference runtime plus the CUDA
+      runtime libraries it dlopens at execution time. Layers on top of the
+      base-image NVIDIA GPU driver stack (kernel modules + libcuda + GSP
+      firmware) to run GPU inference on discrete NVIDIA RTX GPUs (Turing and
+      later; validated target: RTX 4000 SFF Ada, sm_89). Ships a Python
+      self-test that builds a TensorRT-RTX engine to validate the full
+      driver -> CUDA -> TensorRT path end to end.
+    license: Proprietary
+    url: https://developer.nvidia.com/tensorrt-rtx
+    vendor: Avocado Linux <info@avocadolinux.org>
+
+    types:
+      - sysext
+
+    # Refresh the dynamic linker cache so the freshly-merged TensorRT-RTX and
+    # CUDA runtime libraries under /usr/lib are resolvable by soname.
+    on_merge:
+      - ldconfig
+
+    package_files:
+      - trtrtx-fetch.sh
+      - trtrtx-install.sh
+      - trtrtx-clean.sh
+      - avocado.yaml
+      - overlay
+
+    overlay: overlay
+
+    packages:
+      nvidia-tensorrt-rtx:
+        compile: trtrtx-fetch
+        install: trtrtx-install.sh
+      # Runtime prerequisites pulled from the feed.
+      # libstdc++/libgcc back the TensorRT-RTX C++ runtime; python3 + numpy
+      # back the bundled self-test and the Python bindings.
+      libstdc++: '*'
+      libgcc: '*'
+      python3: '*'
+      python3-numpy: '*'
+
+sdk:
+  image: docker.io/avocadolinux/sdk:{{ env.AVOCADO_DISTRO_RELEASE }}
+
+  compile:
+    trtrtx-fetch:
+      compile: trtrtx-fetch.sh
+      clean: trtrtx-clean.sh
