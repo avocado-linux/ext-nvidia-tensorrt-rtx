@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Validate the NVIDIA inference platform end to end.
+
+Exercises the full stack that must work for GPU inference on this device:
+  driver + nvidia.ko  ->  libcuda / CUDA runtime  ->  TensorRT-RTX JIT + engine
+
+The engine build step JIT-compiles kernels for the physical GPU (e.g. Ada
+sm_89) through the driver, so a successful build is strong evidence the whole
+platform is healthy -- without needing an external model or buffer plumbing.
+
+Exit code 0 = platform validated; non-zero = a stage failed (message says which).
+"""
+import shutil
+import subprocess
+import sys
+
+
+def step(msg):
+    print(f"[ .. ] {msg}", flush=True)
+
+
+def ok(msg):
+    print(f"[ OK ] {msg}", flush=True)
+
+
+def fail(msg, err=None):
+    print(f"[FAIL] {msg}", file=sys.stderr, flush=True)
+    if err is not None:
+        print(f"       {err}", file=sys.stderr, flush=True)
+    sys.exit(1)
+
+
+def show_gpu():
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        step("nvidia-smi not on PATH (driver userspace missing?) -- continuing")
+        return
+    try:
+        out = subprocess.check_output(
+            [smi, "--query-gpu=name,driver_version,memory.total",
+             "--format=csv,noheader"],
+            text=True, stderr=subprocess.STDOUT, timeout=30,
+        ).strip()
+        ok(f"GPU visible to driver: {out}")
+    except Exception as e:  # noqa: BLE001
+        fail("nvidia-smi could not query the GPU -- driver/kernel module not loaded", e)
+
+
+def main():
+    show_gpu()
+
+    step("importing tensorrt_rtx")
+    try:
+        import tensorrt_rtx as trt
+    except Exception as e:  # noqa: BLE001
+        fail("could not import tensorrt_rtx (bindings/libs not resolvable)", e)
+    ok(f"tensorrt_rtx {getattr(trt, '__version__', '?')} imported")
+
+    step("building a TensorRT-RTX engine (JIT-compiles for this GPU)")
+    logger = trt.Logger(trt.Logger.WARNING)
+    try:
+        builder = trt.Builder(logger)
+        network = builder.create_network(0)
+        inp = network.add_input("x", trt.float32, (1, 16))
+        relu = network.add_activation(inp, trt.ActivationType.RELU)
+        relu.get_output(0).name = "y"
+        network.mark_output(relu.get_output(0))
+        config = builder.create_builder_config()
+        plan = builder.build_serialized_network(network, config)
+        if plan is None:
+            fail("build_serialized_network returned None (engine build failed)")
+        runtime = trt.Runtime(logger)
+        engine = runtime.deserialize_cuda_engine(plan)
+        if engine is None:
+            fail("deserialize_cuda_engine returned None")
+    except Exception as e:  # noqa: BLE001
+        fail("engine build failed -- CUDA/driver/TensorRT-RTX path is broken", e)
+    ok(f"engine built and deserialized ({engine.num_io_tensors} IO tensors)")
+
+    print("\nPLATFORM VALIDATED: driver + CUDA + TensorRT-RTX are functional.")
+    print("(For a full inference run with real I/O, install cuda-python and "
+          "bind device buffers to an execution context.)")
+
+
+if __name__ == "__main__":
+    main()
